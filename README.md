@@ -1,5 +1,7 @@
 # Utility scripts
 
+<img src="assets/logo.png" alt="utils icon" width="96">
+
 This repository contains miscellaneous scripts.
 
 ## bin
