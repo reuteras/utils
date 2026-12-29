@@ -24,7 +24,11 @@ poller runs at a time; a run that finds another still active exits silently.
 A release whose audit failed is retried after 1 hour, then 2, 4, 8, 16 and at
 most 24 hours. To retry at once, run audit.sh with the release URL.
 
-Exits non-zero if notifications could not be fetched or any audit failed.
+If ALERT_EMAIL is set, audit.sh emails reports that need attention, and alerts
+that could not be sent earlier are retried first.
+
+Exits non-zero if notifications could not be fetched, any audit failed or an
+earlier alert could still not be sent.
 
 Cron example (every 10 minutes):
   */10 * * * * /path/to/release-auditor/poll-notifications.sh
@@ -40,6 +44,7 @@ case "${1:-}" in
 esac
 
 require_cmds gh jq curl claude osv-scanner
+check_alerts
 
 POLL_LOCK="$AUDITOR_DIR/state/.poll.lock"
 mkdir -p "$AUDITOR_DIR/state"
@@ -80,6 +85,9 @@ update_failures --argjson now "$(date +%s)" \
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 failed=0
+
+# Alerts that an earlier run could not send.
+send_alerts || failed=$((failed + 1))
 
 # Fetched before the loop so that a failure is not mistaken for "no releases".
 api_urls="$(gh api --paginate notifications \

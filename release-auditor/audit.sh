@@ -46,6 +46,7 @@ usage() {  # usage [exit-code] — help on stdout for 0, otherwise on stderr
 Usage:
   audit.sh <github-release-url>               audit a release against its predecessor
   audit.sh <owner/repo> <from-ref> <to-ref>   audit the changes between two versions
+  audit.sh --test-alert                       send a test email to $ALERT_EMAIL
   audit.sh -h | --help                        show this help
 
 Refs may be tags, branches or commit SHAs.
@@ -59,6 +60,9 @@ comparisons always run. The report is printed and saved to reports/, the
 evidence it was based on is saved next to it, and lockfiles at the target
 version are saved to lockfiles/ for 7 days of follow-up scanning.
 
+If the environment variable ALERT_EMAIL is set, reports with the verdict MEDIUM
+or HIGH, or without a verdict, are also sent to that address with sendmail.
+
 Requires: gh (authenticated), jq, curl, claude, osv-scanner.
 EOF
   } >&"$(( code == 0 ? 1 : 2 ))"
@@ -71,6 +75,16 @@ OWNER="" REPO="" FROM_REF="" TO_REF="" MODE=""
 
 case "${1:-}" in
   -h|--help) usage 0 ;;
+  --test-alert)
+    [[ $# -eq 1 ]] || usage
+    [[ -n "${ALERT_EMAIL:-}" ]] || die "ALERT_EMAIL is not set"
+    check_alerts
+    echo "Email alerts from release-auditor work." \
+      | queue_alert "test-$(date +%s)-$$" "[release-auditor] Test alert"
+    send_alerts || exit 1
+    echo "Test alert handed to sendmail for $ALERT_EMAIL"
+    exit 0
+    ;;
   -*) usage ;;
 esac
 
@@ -108,6 +122,7 @@ valid_repo "$REPO" || die "Invalid repository: $REPO"
 valid_ref "$TO_REF" || die "Invalid ref: $TO_REF"
 
 require_cmds gh jq curl claude osv-scanner
+check_alerts
 
 REPO_API="repos/$OWNER/$REPO"
 if [[ "$MODE" == release ]]; then
@@ -636,3 +651,19 @@ jq \
 mv "$SEEN.tmp.$$" "$SEEN"
 release_lock "$SEEN_LOCK"
 HOLDING_SEEN_LOCK=false
+
+# ── Alert ────────────────────────────────────────────────────────────────────
+# After the state is saved: a mail problem must not cause a second, paid audit.
+
+if [[ -n "${ALERT_EMAIL:-}" ]]; then
+  # The higher of the two verdicts counts. A report without one needs a look.
+  ALERT_VERDICT="${VERDICT:-NO VERDICT}"
+  if (( $(verdict_rank "$MIN_VERDICT") > 1 && $(verdict_rank "$MIN_VERDICT") > $(verdict_rank "$VERDICT") )); then
+    ALERT_VERDICT="$MIN_VERDICT"
+  fi
+  if [[ "$ALERT_VERDICT" != LOW ]]; then
+    { cat "$REPORT_FILE"; printf '\nReport saved: %s\n' "$REPORT_FILE"; } \
+      | queue_alert "$ENTRY-$(date +%s)" "[release-auditor] $ALERT_VERDICT: $LABEL"
+    send_alerts || true   # reported, and retried by the next poll or audit
+  fi
+fi

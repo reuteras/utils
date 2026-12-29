@@ -80,7 +80,8 @@ release-auditor/
 ├── migrate-seen.sh         # One-time migration for pre-v2 seen.json entries
 ├── state/
 │   ├── seen.json           # Tracks audited releases and scan windows
-│   └── failures.json       # Failed audits and when to retry them
+│   ├── failures.json       # Failed audits and when to retry them
+│   └── outbox/             # Email alerts that have not been sent yet
 ├── reports/
 │   └── {owner}__{repo}__{tag}/   # Reports saved per release
 │       ├── audit-YYYY-MM-DD.txt  # Initial audit report
@@ -172,6 +173,36 @@ Both scripts are silent when there is nothing new to report, so cron will only
 send an email when a new release audit or changed lockfile findings are
 detected. Reports are always saved to the `reports/` directory regardless.
 
+### Email alerts
+
+Set `ALERT_EMAIL` to get an email for each audit that needs attention: verdict
+MEDIUM or HIGH, or a report without a verdict. The verdict in the subject is the
+higher of Claude's and the script's own minimum. LOW is not sent.
+
+```text
+ALERT_EMAIL=you@example.com
+*/10 * * * * /path/to/release-auditor/poll-notifications.sh
+0 7 * * * /path/to/release-auditor/scan-lockfiles.sh
+```
+
+Mail is handed to the `sendmail` command, which Postfix and most other mail servers
+provide. Without a mail server, `msmtp` can send through your mail provider: on
+Debian and Ubuntu, `apt install msmtp-mta` and put the account in `~/.msmtprc`.
+
+Check that it works:
+
+```bash
+ALERT_EMAIL=you@example.com ./audit.sh --test-alert
+```
+
+This only shows that `sendmail` accepted the message, so check that it arrives.
+An alert that `sendmail` does not accept stays in `state/outbox/` and is retried by
+the next poll.
+
+The report is sent in full and unencrypted. cron also mails all output of the
+scripts, including LOW reports, to the address in `MAILTO`; these alerts are
+separate from that. The daily lockfile scan does not send alerts of its own.
+
 ## Report format
 
 ### audit.sh output
@@ -243,7 +274,7 @@ are picked up automatically.
 ## Tests
 
 The tests use [bats](https://github.com/bats-core/bats-core) and `jq`. `gh`,
-`claude`, `curl` and `osv-scanner` are replaced with stubs, so nothing is
+`claude`, `curl`, `osv-scanner` and `sendmail` are replaced with stubs, so nothing is
 fetched or sent:
 
 ```bash
