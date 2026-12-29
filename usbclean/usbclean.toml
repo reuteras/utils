@@ -1,0 +1,17 @@
+# Configuration of usbclean, installed as /etc/usbclean.toml.
+# It is read each time a disk is plugged in; nothing needs to be restarted.
+
+# USB ports whose disks are WIPED WITHOUT ASKING. Plug a disk into the port and
+# run "sudo usbclean --list-ports" to see its name. A USB 3 socket has two names: do
+# it once with a USB 3 disk and once with a USB 2 disk to allow both.
+# Example: allowed_ports = ["0000:01:00.0-usb3-1", "0000:01:00.0-usb2-1.1"]
+allowed_ports = []
+
+# Larger disks are refused, to protect a backup disk in the wrong port.
+max_size_gib = 512
+
+# true: only log what would be done, and blink green. Set to false to wipe.
+dry_run = true
+
+# Name of the new exFAT file system (up to 11 letters, digits, _ or -).
+label = "USB"

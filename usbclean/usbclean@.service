@@ -1,0 +1,11 @@
+[Unit]
+Description=Wipe USB disk %I
+After=usbclean-idle.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/usbclean %I
+# No sandboxing that creates a mount namespace (ProtectSystem= etc.): a desktop's
+# automatic mounts could then not be undone.
+NoNewPrivileges=yes

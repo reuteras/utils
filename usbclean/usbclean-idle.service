@@ -1,0 +1,9 @@
+[Unit]
+Description=Switch off the leds used by usbclean
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/usbclean --idle
+
+[Install]
+WantedBy=multi-user.target

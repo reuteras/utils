@@ -3,8 +3,9 @@
 import json
 import sys
 
-import claude_export as ce
 import pytest
+
+import claude_export as ce
 
 
 def text(value, citations=None):
