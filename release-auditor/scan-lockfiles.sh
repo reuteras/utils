@@ -16,7 +16,7 @@ source "$AUDITOR_DIR/lib.sh"
 
 SEEN="$AUDITOR_DIR/state/seen.json"
 TODAY="$(date -u +%Y-%m-%d)"
-LOCKFILE_RE='^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|requirements(-dev|-prod)?\.txt|poetry\.lock|Pipfile\.lock|uv\.lock|go\.sum|Cargo\.lock|composer\.lock|Gemfile\.lock|mix\.lock|pubspec\.lock|Package\.resolved)$'
+SCAN_FAILURES=0   # lockfiles or directories that could not be scanned
 
 # ── Lockfile scanner ──────────────────────────────────────────────────────────
 # osv-scanner (v2) parses every supported lockfile format natively, including
@@ -52,6 +52,7 @@ print_report() {
 
   if [[ ! -d "$full_lockfile_dir" ]]; then
     echo "  ERROR: Lockfile directory not found: $full_lockfile_dir"
+    SCAN_FAILURES=$((SCAN_FAILURES + 1))
     echo ""
     return
   fi
@@ -80,6 +81,7 @@ print_report() {
       echo "  Result:   No vulnerabilities found"
     elif [[ "$findings" == SCAN_ERROR:* ]]; then
       has_errors=true
+      SCAN_FAILURES=$((SCAN_FAILURES + 1))
       echo "  Result:   SCAN ERROR"
       echo ""
       while IFS= read -r _ln; do echo "    $_ln"; done <<< "${findings#SCAN_ERROR: }"
@@ -92,7 +94,9 @@ print_report() {
   done
 
   echo ""
-  if $has_findings; then
+  if $has_findings && $has_errors; then
+    echo "  VERDICT: FINDINGS DETECTED, AND SCAN ERRORS — review above"
+  elif $has_findings; then
     echo "  VERDICT: FINDINGS DETECTED — review above"
   elif $has_errors; then
     echo "  VERDICT: SCAN ERROR — check tool compatibility"
@@ -113,7 +117,7 @@ main() {
     exit 0
   fi
 
-  local active=0
+  jq -e 'type == "object"' "$SEEN" > /dev/null || die "Corrupt state file: $SEEN"
 
   # One line per entry with an expiry: expires <TAB> lockfile_dir <TAB> label.
   # Legacy string entries (old format without expiry) are skipped.
@@ -134,7 +138,6 @@ main() {
       continue
     fi
 
-    active=$((active + 1))
     REPORT_DIR="$AUDITOR_DIR/reports/$entry_name"
     REPORT_FILE="$REPORT_DIR/scan-${TODAY}.txt"
     mkdir -p "$REPORT_DIR"
@@ -195,7 +198,7 @@ main() {
     | .value | [.expires, .lockfile_dir,
                 (.label // "\(.owner)/\(.repo) @ \(.tag)")] | @tsv' "$SEEN")
 
-  return 0
+  (( SCAN_FAILURES == 0 ))
 }
 
 usage() {
@@ -208,6 +211,7 @@ comparison in state/seen.json whose 7-day follow-up window has not expired.
 The first scan of a release prints the full report; later scans print only
 what changed since the previous scan, so the script is silent when nothing
 is new. Reports are always saved to reports/<entry>/scan-YYYY-MM-DD.txt.
+Exits non-zero if any lockfile could not be scanned.
 
 Cron example (daily at 07:00):
   0 7 * * * /path/to/release-auditor/scan-lockfiles.sh

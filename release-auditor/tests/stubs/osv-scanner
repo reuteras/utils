@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stub for osv-scanner. The scanned file says what to do: its first line is
+# the exit code and the rest is the output.
+file="${!#}"
+printf '%s\n' "$file" >> "$CALLS/osv-scanner"
+tail -n +2 "$file"
+exit "$(head -n 1 "$file")"

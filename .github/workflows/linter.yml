@@ -79,12 +79,40 @@ jobs:
           UV_PYTHON: ${{ matrix.python }}
         run: uv run --locked pytest
 
+  test-release-auditor:
+    name: release-auditor tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS has BSD versions of date, find and ps, and no /proc
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install bats
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install bats-core
+          else
+            sudo apt-get update -q
+            sudo apt-get install -y -q bats
+          fi
+
+      - name: Run tests
+        run: bats release-auditor/tests
+
   # The required check (ruleset required-checks) that Dependabot auto-merge
   # waits for; see dev-docs docs/github.md.
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [build, test]
+    needs: [build, test, test-release-auditor]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

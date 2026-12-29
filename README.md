@@ -26,8 +26,10 @@ More information in the project [Readme](./usbclean/README.md).
 
 ## Tests
 
-The tests cover `bin/claude_export.py` and run with [uv](https://docs.astral.sh/uv/):
+The tests for `bin/claude_export.py` run with [uv](https://docs.astral.sh/uv/) and
+those for release-auditor with [bats](https://github.com/bats-core/bats-core):
 
 ```bash
 uv run pytest
+bats release-auditor/tests
 ```

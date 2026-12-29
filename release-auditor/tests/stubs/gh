@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Stub for "gh api": answers from files written by the gh_json helper.
+# A path without a file fails, as a 404 does.
+[[ "$1" == api ]] || exit 2
+shift
+filter=. path=""
+while (( $# > 0 )); do
+  case "$1" in
+    --jq) filter="$2"; shift 2 ;;
+    -H) shift 2 ;;
+    --paginate) shift ;;
+    *) path="${1%%\?*}"; shift ;;
+  esac
+done
+echo "$path" >> "$CALLS/gh"
+file="$FIXTURES/${path//\//__}"
+[[ -f "$file" ]] || { echo '{"message":"Not Found"}'; exit 1; }
+if [[ "$filter" == . ]]; then cat "$file"; else jq -r "$filter" "$file"; fi

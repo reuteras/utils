@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stub for claude: records the call and answers with $CLAUDE_REPORT.
+printf '%s\n' "$*" >> "$CALLS/claude"
+cat > "$CALLS/claude-stdin"
+[[ -z "${CLAUDE_FAILS:-}" ]] || exit 1
+printf '%s\n' "${CLAUDE_REPORT-VERDICT: LOW}"
