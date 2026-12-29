@@ -26,12 +26,19 @@ case "${1:-}" in
 esac
 
 AUDITOR_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=SCRIPTDIR/lib.sh
+source "$AUDITOR_DIR/lib.sh"
 SEEN="$AUDITOR_DIR/state/seen.json"
+SEEN_LOCK="$AUDITOR_DIR/state/.seen.lock"
 
 if [[ ! -f "$SEEN" ]]; then
   echo "No seen.json found at $SEEN — nothing to migrate."
   exit 0
 fi
+
+require_cmds jq
+acquire_lock "$SEEN_LOCK" 60 || die "Timed out waiting for $SEEN_LOCK"
+trap 'rm -f "$SEEN.tmp.$$"; release_lock "$SEEN_LOCK"' EXIT
 
 updated=0
 skipped=0
@@ -40,7 +47,10 @@ new_json=$(jq 'to_entries | map(
   if (.value | type) == "string" then
     # Parse owner, repo, tag from URL
     # URL format: https://github.com/{owner}/{repo}/releases/tag/{tag}
+    # The tag may itself contain "/" (also as %2F); like safe_name in lib.sh,
+    # its directory name has "_" instead.
     (.key | split("/")) as $parts |
+    ($parts[7:] | join("/") | gsub("%2[Ff]"; "/")) as $tag |
     {
       key: .key,
       value: {
@@ -48,8 +58,8 @@ new_json=$(jq 'to_entries | map(
         expires:    "",        # filled in below by bash
         owner:      $parts[3],
         repo:       $parts[4],
-        tag:        $parts[7],
-        lockfile_dir: ("lockfiles/" + $parts[3] + "__" + $parts[4] + "__" + $parts[7])
+        tag:        $tag,
+        lockfile_dir: ("lockfiles/" + $parts[3] + "__" + $parts[4] + "__" + ($tag | gsub("/"; "_")))
       }
     }
   else
@@ -89,6 +99,7 @@ while IFS= read -r url; do
 
 done < <(echo "$new_json" | jq -r 'keys[]')
 
-echo "$new_json" > "$SEEN"
+echo "$new_json" > "$SEEN.tmp.$$"
+mv "$SEEN.tmp.$$" "$SEEN"
 echo ""
 echo "Done. Migrated: $updated  Already up-to-date: $skipped"

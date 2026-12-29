@@ -29,6 +29,7 @@ SCAN_DAYS=7
 MAX_PATCH_PER_FILE=20000
 MAX_PATCH_TOTAL=400000
 MAX_COMMIT_PAGES=10
+MAX_COMPARE_FILES=300   # fixed by the GitHub compare API
 MAX_AUTHORS=30
 MAX_ASSETS=20
 MAX_LOCKFILES=50
@@ -37,7 +38,6 @@ MAX_RELEASE_BODY=20000
 
 HIGH_SIGNAL_RE='^\.github/(workflows|actions)/|(^|/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|\.yarnrc(\.yml)?|pnpm-lock\.yaml|bun\.lockb?|setup\.py|setup\.cfg|pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|Pipfile(\.lock)?|uv\.lock|go\.mod|go\.sum|Cargo\.toml|Cargo\.lock|build\.rs|composer\.(json|lock)|Gemfile(\.lock)?|[^/]*\.gemspec|mix\.(exs|lock)|pubspec\.(yaml|lock)|Package\.(swift|resolved)|Makefile|Dockerfile[^/]*|[^/]*\.sh|\.npmrc|\.pypirc|\.releaserc[^/]*|CODEOWNERS|\.gitmodules|action\.ya?ml|binding\.gyp)$'
 WORKFLOW_RE='^\.github/workflows/'
-LOCKFILE_RE='^(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|requirements(-dev|-prod)?\.txt|poetry\.lock|Pipfile\.lock|uv\.lock|go\.sum|Cargo\.lock|composer\.lock|Gemfile\.lock|mix\.lock|pubspec\.lock|Package\.resolved)$'
 
 usage() {  # usage [exit-code] — help on stdout for 0, otherwise on stderr
   local code="${1:-2}"
@@ -477,6 +477,22 @@ raise() {
   esac
   REASONS+="${REASONS:+; }$2"
 }
+
+# What was not seen cannot be called routine: any gap in the diff is MEDIUM.
+if ! jq -e 'has("files")' "$WORK/compare.json" > /dev/null; then
+  raise MEDIUM "no diff available to review"
+else
+  jq -e --argjson max "$MAX_COMPARE_FILES" '(.files // []) | length >= $max' "$WORK/compare.json" > /dev/null \
+    && raise MEDIUM "file list may be cut off at $MAX_COMPARE_FILES files"
+  jq -e '(.commits // [] | length) < (.total_commits // 0)' "$WORK/compare.json" > /dev/null \
+    && raise MEDIUM "commit list is incomplete"
+fi
+# Lockfile patches are routinely too long, and osv-scanner reads those files.
+jq -e --arg lf "$LOCKFILE_RE" 'any(.[]; .high_signal
+    and (.filename | split("/") | last | test($lf) | not)
+    and (.patch_truncated or (.patch_unavailable and ((.additions // 0) + (.deletions // 0)) > 0)))' \
+  "$WORK/files.json" > /dev/null && raise MEDIUM "patch of a high-signal file is incomplete"
+
 jq -e 'any(.[]; .workflow)' "$WORK/files.json" > /dev/null && raise MEDIUM "CI workflow files changed"
 jq -e '.first_time | length > 0' "$WORK/contributors.json" > /dev/null && raise MEDIUM "first-time contributor(s)"
 [[ "$ON_DEFAULT_BRANCH" == no ]] && raise MEDIUM "target commit is not on the default branch"
@@ -495,7 +511,7 @@ jq -n \
   --arg audited_at "$AUDITED_AT" --arg expires "$EXPIRES" \
   --arg lockfile_dir "$LOCKFILE_DIR" --arg on_default "$ON_DEFAULT_BRANCH" \
   --arg min_verdict "$MIN_VERDICT" --arg reasons "$REASONS" \
-  --argjson max_body "$MAX_RELEASE_BODY" \
+  --argjson max_body "$MAX_RELEASE_BODY" --argjson max_files "$MAX_COMPARE_FILES" \
   --slurpfile repo_info "$WORK/repo.json" \
   --slurpfile release "$WORK/release.json" \
   --slurpfile compare "$WORK/compare.json" \
@@ -530,7 +546,7 @@ jq -n \
       status, ahead_by, behind_by, total_commits,
       commits_included: (.commits // [] | length),
       files_included: (.files // [] | length),
-      file_list_may_be_truncated: ((.files // [] | length) >= 300)
+      file_list_may_be_truncated: ((.files // [] | length) >= $max_files)
     }),
     commits: $commits[0],
     contributors: $contributors[0],

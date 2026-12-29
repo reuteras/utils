@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stub for the OSV API: no advisories.
+cat > /dev/null
+echo '{}'

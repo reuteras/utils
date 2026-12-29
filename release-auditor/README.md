@@ -59,8 +59,11 @@ so that this cannot lead to command execution:
 - **Deterministic verdict floor.** Facts the script establishes itself (CI
   workflow changes, first-time contributors, target commit not on the
   default branch, OSV advisories, known-malicious packages) set a minimum
-  verdict. If Claude reports a lower one, the report gets a `SCRIPT CHECK`
-  line — injected text cannot talk the verdict down.
+  verdict. So do gaps in the evidence: no diff, a file list cut off at GitHub's
+  limit of 300 files, missing commits, or an incomplete patch for a high-signal
+  file other than a lockfile all mean at least MEDIUM. If Claude reports a lower
+  one, the report gets a `SCRIPT CHECK` line — injected text cannot talk the
+  verdict down.
 - **Concurrency.** The notification poller holds a lock so overlapping cron
   runs do not start duplicate audits; `seen.json` is updated under a lock
   with an atomic rename. Files are created with `umask 077`.
@@ -76,7 +79,8 @@ release-auditor/
 ├── scan-lockfiles.sh       # Daily lockfile scanner (no Claude required)
 ├── migrate-seen.sh         # One-time migration for pre-v2 seen.json entries
 ├── state/
-│   └── seen.json           # Tracks audited releases and scan windows
+│   ├── seen.json           # Tracks audited releases and scan windows
+│   └── failures.json       # Failed audits and when to retry them
 ├── reports/
 │   └── {owner}__{repo}__{tag}/   # Reports saved per release
 │       ├── audit-YYYY-MM-DD.txt  # Initial audit report
@@ -141,7 +145,9 @@ scanned daily for 7 days like a release, under
 ```
 
 Fetches all unread release notifications from GitHub and calls `audit.sh` for
-each one that has not already been audited.
+each one that has not already been audited. A release whose audit fails is
+retried after 1 hour, then 2, 4, 8, 16 and at most 24 hours; run `audit.sh` with
+its URL to retry at once.
 
 ### Run the daily lockfile scanner
 
@@ -150,11 +156,12 @@ each one that has not already been audited.
 ```
 
 Scans all lockfiles for releases still within their 7-day window. Prints a
-report per release with any newly published CVEs.
+report per release with any newly published CVEs. Exits non-zero if a lockfile
+could not be scanned.
 
 ### Set up cron
 
-Run the notification poller hourly and the lockfile scanner daily:
+Run the notification poller every 10 minutes and the lockfile scanner daily:
 
 ```text
 */10 * * * * /path/to/release-auditor/poll-notifications.sh
@@ -207,7 +214,7 @@ Scan date:     2026-05-31    Monitoring until: 2026-06-05
 
 | Ecosystem    | Files                                                         |
 |--------------|---------------------------------------------------------------|
-| npm          | `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`            |
+| npm          | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` |
 | Python       | `poetry.lock`, `requirements*.txt`, `Pipfile.lock`, `uv.lock` |
 | Go           | `go.sum`                                                      |
 | Rust         | `Cargo.lock`                                                  |
@@ -232,6 +239,16 @@ entries will be plain timestamp strings. Run the migration once:
 This upgrades all existing entries to the new object format and sets the expiry
 to 7 days from the original audit timestamp. Lockfiles already saved to disk
 are picked up automatically.
+
+## Tests
+
+The tests use [bats](https://github.com/bats-core/bats-core) and `jq`. `gh`,
+`claude`, `curl` and `osv-scanner` are replaced with stubs, so nothing is
+fetched or sent:
+
+```bash
+bats release-auditor/tests
+```
 
 ## Customisation
 

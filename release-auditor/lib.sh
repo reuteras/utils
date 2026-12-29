@@ -8,6 +8,10 @@
 PATH="${PATH}:/home/linuxbrew/.linuxbrew/bin"
 umask 077
 
+# File names (without directory) that audit.sh saves and scan-lockfiles.sh scans.
+# shellcheck disable=SC2034  # used by the scripts that source this file
+LOCKFILE_RE='^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lock|requirements[^/]*\.txt|poetry\.lock|Pipfile\.lock|uv\.lock|go\.sum|Cargo\.lock|composer\.lock|Gemfile\.lock|mix\.lock|pubspec\.lock|Package\.resolved)$'
+
 die() {
   echo "ERROR: $*" >&2
   exit 1
@@ -72,23 +76,49 @@ utc_plus_days() {
 
 # ── Locking ──────────────────────────────────────────────────────────────────
 # mkdir is atomic on every platform we run on (flock is not available on
-# macOS). A lock whose owning process is gone is treated as stale.
+# macOS). The lock records its owner's PID and start time. It is stale if that
+# process is gone, or if the PID now belongs to a process with another start
+# time (PIDs are reused, notably after a reboot).
+
+# Prints a value that identifies when a process started, or nothing if unknown.
+process_start() {
+  local pid="$1" stat
+  if [[ -r "/proc/$pid/stat" ]]; then
+    # Field 22 is the start time in ticks since boot. The command name (field
+    # 2) may contain spaces, so count from its closing parenthesis.
+    stat="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 0
+    printf '%s-%s' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" \
+      "$(awk '{print $20}' <<< "${stat##*) }")"
+  else
+    LC_ALL=C TZ=UTC ps -o lstart= -p "$pid" 2>/dev/null | tr -s ' ' '_' || true
+  fi
+}
+
+lock_is_stale() {
+  local lockdir="$1" pid="" start=""
+  { read -r pid start < "$lockdir/pid"; } 2>/dev/null || true
+  if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+    # The owner is about to write its PID, or died before it could.
+    [[ -n "$(find "$lockdir" -maxdepth 0 -mmin +1 2>/dev/null)" ]]
+    return
+  fi
+  kill -0 "$pid" 2>/dev/null || return 0
+  [[ -n "$start" && "$start" != "$(process_start "$pid")" ]]
+}
 
 # acquire_lock <lockdir> <timeout-seconds>   (timeout 0 = fail immediately)
 acquire_lock() {
-  local lockdir="$1" timeout="$2" waited=0 pid
+  local lockdir="$1" timeout="$2" waited=0
   while ! mkdir "$lockdir" 2>/dev/null; do
-    pid="$(cat "$lockdir/pid" 2>/dev/null || true)"
-    if [[ "$pid" =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2>/dev/null; then
+    if lock_is_stale "$lockdir"; then
       rm -f "$lockdir/pid"
-      rmdir "$lockdir" 2>/dev/null || true
-      continue
+      rmdir "$lockdir" 2>/dev/null && continue
     fi
     (( waited >= timeout )) && return 1
     sleep 1
     waited=$((waited + 1))
   done
-  echo "$$" > "$lockdir/pid"
+  echo "$$ $(process_start "$$")" > "$lockdir/pid"
 }
 
 release_lock() {
