@@ -2,6 +2,7 @@
 
 import json
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -309,3 +310,31 @@ def test_tui_keeps_chats_with_the_same_title_apart(tmp_path, monkeypatch):
     ce.run_tui([chat(message(text(t)), name="Same") for t in ("one", "two")])
     assert "one" in (tmp_path / "2026-01-02_Same.md").read_text(encoding="utf-8")
     assert "two" in (tmp_path / "2026-01-02_Same_v2.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("cancel_at", ["inline", "separate", "directory", "output"])
+def test_cancelling_any_tui_question_exports_nothing(tmp_path, monkeypatch, cancel_at):
+    asked = []
+
+    def answer(name, value):
+        asked.append(name)
+        # questionary returns None when the user presses Ctrl-C
+        return SimpleNamespace(ask=lambda: None if name == cancel_at else value)
+
+    def confirm(prompt, **_):
+        return answer("inline" if "inline" in prompt else "separate", True)
+
+    def ask_text(prompt, **_):
+        name = "directory" if "Scripts" in prompt else "output"
+        return answer(name, str(tmp_path / name))
+
+    fake = SimpleNamespace(
+        Choice=lambda title, value: value,
+        checkbox=lambda _prompt, choices: answer("select", choices),
+        confirm=confirm,
+        text=ask_text,
+    )
+    monkeypatch.setitem(sys.modules, "questionary", fake)
+    ce.run_tui([chat(message(create_file("a.sh", "x")))])
+    assert asked[-1] == cancel_at
+    assert list(tmp_path.iterdir()) == []
