@@ -109,12 +109,39 @@ jobs:
       - name: Run tests
         run: bats release-auditor/tests
 
+  test-usbclean:
+    name: usbclean tests (virtual disks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install the tools usbclean uses
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q exfatprogs fdisk
+
+      - name: Check the udev rules
+        run: udevadm verify usbclean/90-usbclean.rules
+
+      - name: Run tests
+        run: |
+          uv sync --locked
+          sudo env USBCLEAN_DISK_TESTS=1 .venv/bin/python -m pytest tests/test_usbclean_disk.py
+
   # The required check (ruleset required-checks) that Dependabot auto-merge
   # waits for; see dev-docs docs/github.md.
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [build, test, test-release-auditor]
+    needs: [build, test, test-release-auditor, test-usbclean]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

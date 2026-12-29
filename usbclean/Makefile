@@ -1,19 +1,25 @@
-.PHONY: install test
-
-all: install
+.PHONY: install uninstall test
 
 install:
-	cp usbclean.sh monitor.sh /usr/local/bin/
-	chown root:root /usr/local/bin/monitor.sh
-	chown root:root /usr/local/bin/usbclean.sh
-	chmod 755 /usr/local/bin/monitor.sh
-	chmod 755 /usr/local/bin/usbclean.sh
-	cp 90-local.rules /etc/udev/rules.d/
-	service udev reload
-	cp usbclean-monitor.service /lib/systemd/system/
+	@command -v sfdisk > /dev/null && command -v mkfs.exfat > /dev/null \
+		|| { echo "Install these first: apt install fdisk exfatprogs"; exit 1; }
+	install -m 755 usbclean.py /usr/local/sbin/usbclean
+	test -e /etc/usbclean.toml || install -m 644 usbclean.toml /etc/usbclean.toml
+	install -m 644 usbclean@.service usbclean-idle.service /etc/systemd/system/
 	systemctl daemon-reload
-	systemctl enable usbclean-monitor.service
-	systemctl start usbclean-monitor.service
+	systemctl enable --now usbclean-idle.service
+	install -m 644 90-usbclean.rules /etc/udev/rules.d/
+	udevadm control --reload
 
+uninstall:
+	rm -f /etc/udev/rules.d/90-usbclean.rules
+	udevadm control --reload
+	systemctl disable usbclean-idle.service
+	rm -f /etc/systemd/system/usbclean@.service /etc/systemd/system/usbclean-idle.service
+	systemctl daemon-reload
+	rm -f /usr/local/sbin/usbclean
+	@echo "Kept: /etc/usbclean.toml"
+
+# The tests that wipe virtual disks need root; see tests/test_usbclean_disk.py
 test:
-	shellcheck -f checkstyle *.sh > checkstyle.out || true
+	cd .. && uv run pytest tests/test_usbclean.py

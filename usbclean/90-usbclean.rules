@@ -1,0 +1,4 @@
+# Start usbclean for each USB disk that is plugged in. usbclean itself decides,
+# from the port and /etc/usbclean.toml, whether the disk is wiped.
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*", SUBSYSTEMS=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="usbclean@%k.service"
+ACTION=="remove", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="sd*", RUN+="/usr/local/sbin/usbclean --removed %k"

@@ -1,0 +1,2 @@
+# Super-linter does not read pyproject.toml; use the same settings here.
+extend = "../../pyproject.toml"

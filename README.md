@@ -20,16 +20,24 @@ More information in the project [Readme](./release-auditor/README.md).
 
 ### usbclean
 
-Clean USB sticks. Haven't used since I had it on a Raspberry Pi that only had USB generation 2.
+Turns a Raspberry Pi into a station that wipes USB sticks: plug one into the chosen
+port and it is overwritten, verified and formatted.
 
 More information in the project [Readme](./usbclean/README.md).
 
 ## Tests
 
-The tests for `bin/claude_export.py` run with [uv](https://docs.astral.sh/uv/) and
+The tests for `bin/claude_export.py` and usbclean run with [uv](https://docs.astral.sh/uv/) and
 those for release-auditor with [bats](https://github.com/bats-core/bats-core):
 
 ```bash
 uv run pytest
 bats release-auditor/tests
+```
+
+The tests that wipe virtual disks (loop devices on temporary files) need root,
+`fdisk` and `exfatprogs`:
+
+```bash
+sudo env USBCLEAN_DISK_TESTS=1 .venv/bin/python -m pytest tests/test_usbclean_disk.py
 ```

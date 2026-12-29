@@ -14,4 +14,8 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["bin"]
+pythonpath = ["bin", "usbclean"]
+
+[tool.ruff]
+src = ["bin", "usbclean"]
+target-version = "py311"
