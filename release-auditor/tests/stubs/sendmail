@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stub for sendmail: saves the arguments and each message.
+printf '%s\n' "$*" >> "$CALLS/sendmail"
+[[ -z "${SENDMAIL_FAILS:-}" ]] || { echo "mail server down" >&2; exit 75; }
+cat > "$CALLS/mail-$(wc -l < "$CALLS/sendmail" | tr -d ' ')"

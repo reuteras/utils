@@ -11,6 +11,7 @@ setup_auditor() {
   AUDITOR="$BATS_TEST_TMPDIR/auditor"
   export FIXTURES="$BATS_TEST_TMPDIR/fixtures" CALLS="$BATS_TEST_TMPDIR/calls"
   mkdir -p "$AUDITOR/state" "$FIXTURES" "$CALLS"
+  unset ALERT_EMAIL
   cp "$BATS_TEST_DIRNAME"/../*.sh "$BATS_TEST_DIRNAME/../AGENTS.md" "$AUDITOR/"
   export PATH="$BATS_TEST_DIRNAME/stubs:$PATH"
 }

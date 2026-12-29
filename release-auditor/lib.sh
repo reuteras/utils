@@ -5,7 +5,8 @@
 # validated here first. Inputs come from command-line arguments, GitHub
 # notifications and seen.json, none of which are trusted.
 
-PATH="${PATH}:/home/linuxbrew/.linuxbrew/bin"
+# cron has a short PATH; sendmail is in /usr/sbin.
+PATH="${PATH}:/home/linuxbrew/.linuxbrew/bin:/usr/sbin"
 umask 077
 
 # File names (without directory) that audit.sh saves and scan-lockfiles.sh scans.
@@ -124,4 +125,53 @@ acquire_lock() {
 release_lock() {
   rm -f "$1/pid"
   rmdir "$1" 2>/dev/null || true
+}
+
+# ── Email alerts ─────────────────────────────────────────────────────────────
+# Enabled by the environment variable ALERT_EMAIL. Alerts are kept in
+# state/outbox/ until sendmail has accepted them, so a failure loses nothing.
+
+valid_email() {
+  [[ "$1" =~ ^[A-Za-z0-9._+][A-Za-z0-9._+-]*@[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]
+}
+
+# Fail early, before an audit is paid for, if alerts cannot work.
+check_alerts() {
+  [[ -n "${ALERT_EMAIL:-}" ]] || return 0
+  valid_email "$ALERT_EMAIL" || die "ALERT_EMAIL is not a single email address: $ALERT_EMAIL"
+  require_cmds sendmail
+}
+
+# queue_alert <file-name> <subject> — message text on stdin
+queue_alert() {
+  local outbox="$AUDITOR_DIR/state/outbox" subject
+  subject="$(printf '%s' "$2" | tr -d '[:cntrl:]')"
+  mkdir -p "$outbox"
+  {
+    printf 'Subject: %s\n' "$subject"
+    printf 'Date: %s\n' "$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')"
+    printf 'MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n'
+    printf 'Content-Transfer-Encoding: 8bit\n\n'
+    fold -s -w 900   # mail allows at most 998 bytes per line
+  } > "$outbox/$1.tmp"
+  mv "$outbox/$1.tmp" "$outbox/$1.eml"
+}
+
+# Send everything in the outbox. Fails if something could not be sent.
+send_alerts() {
+  local outbox="$AUDITOR_DIR/state/outbox" lockdir="$AUDITOR_DIR/state/.outbox.lock"
+  local message rc=0
+  [[ -n "${ALERT_EMAIL:-}" && -d "$outbox" ]] || return 0
+  acquire_lock "$lockdir" 60 || return 1
+  for message in "$outbox"/*.eml; do
+    [[ -f "$message" ]] || continue
+    if { printf 'To: %s\n' "$ALERT_EMAIL"; cat "$message"; } | sendmail -i -- "$ALERT_EMAIL"; then
+      rm -f "$message"
+    else
+      echo "Could not send alert, it will be retried: $message" >&2
+      rc=1
+    fi
+  done
+  release_lock "$lockdir"
+  return "$rc"
 }
