@@ -59,15 +59,26 @@ def state():
     return uc.get_state()[0]
 
 
-def test_disk_is_wiped_and_formatted(disk, backing, config):
+def test_disk_is_wiped_and_formatted(disk, backing, config, monkeypatch):
+    # Look at the disk between the wipe and the formatting, as recent versions
+    # of mkfs.exfat discard all blocks, after which they read as zeros
+    format_disk = uc.format_disk
+    wiped = []
+
+    def spy(*args):
+        os.sync()
+        wiped.append(backing.read_bytes())
+        format_disk(*args)
+
+    monkeypatch.setattr(uc, "format_disk", spy)
     assert uc.clean(disk, config) == 0
     assert state() == "done"
 
-    content = backing.read_bytes()
+    # Random data in every sector, up to and including the last
+    [content] = wiped
     assert len(content) == SIZE
-    assert SECRET not in content
-    # Random data up to the last sector, which formatting does not touch
-    assert len(set(content[-512:])) > 100
+    assert all(len(set(content[i : i + 512])) > 100 for i in range(0, SIZE, 512))
+    assert SECRET not in backing.read_bytes()
 
     [partition] = uc.partitions(disk)
     sh("fsck.exfat", "-n", f"/dev/{partition}")
