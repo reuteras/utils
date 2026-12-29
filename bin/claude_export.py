@@ -536,26 +536,27 @@ def _build_choices(chats: list[dict]) -> list:
     return choices
 
 
-def _prompt_scripts_options() -> tuple[bool, "Path | None"]:
+def _prompt_scripts_options() -> tuple[bool, Path | None] | None:
+    """Return (inline, scripts directory), or None if the user cancelled."""
     import questionary
 
     inline = questionary.confirm(
         "Include scripts inline in markdown?", default=False
     ).ask()
     if inline is None:
-        return False, None
+        return None
     separate = questionary.confirm(
         "Export scripts as separate files?", default=False
     ).ask()
     if separate is None:
-        return inline, None
+        return None
     scripts_dir = None
     if separate:
         dir_str = questionary.text(
             "Scripts output directory:", default="./scripts"
         ).ask()
         if dir_str is None:
-            return inline, None
+            return None
         scripts_dir = Path(dir_str)
     return inline, scripts_dir
 
@@ -576,7 +577,7 @@ def run_tui(chats: list[dict]) -> None:
         print(
             "Error: questionary is required for --tui. Install with: pip install questionary"
         )
-        print('Or run via: uv run "claude export.py" ... --tui')
+        print("Or run via: uv run claude_export.py ... --tui")
         sys.exit(1)
 
     if not chats:
@@ -601,9 +602,10 @@ def run_tui(chats: list[dict]) -> None:
         print(
             f"\n{sum(1 for _, c in selected if extract_scripts(c))} of the selected conversation(s) contain scripts.\n"
         )
-        inline_scripts, scripts_dir = _prompt_scripts_options()
-        if inline_scripts is None:
+        options = _prompt_scripts_options()
+        if options is None:
             return
+        inline_scripts, scripts_dir = options
 
     out_dir = _prompt_output_dir()
     if out_dir is None:
