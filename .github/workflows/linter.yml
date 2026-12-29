@@ -37,6 +37,8 @@ jobs:
       - name: Lint Code Base
         uses: super-linter/super-linter/slim@2da136927bd4a73596db63044b504547c62cb854 # v9.0.0
         env:
+          # Files without a shebang are sourced, not run (lib.sh, helper.bash)
+          BASH_EXEC_IGNORE_LIBRARIES: true
           DEFAULT_BRANCH: main
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VALIDATE_ALL_CODEBASE: false
