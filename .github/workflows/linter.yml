@@ -55,12 +55,36 @@ jobs:
           VALIDATE_GIT_COMMITLINT: false
           SAVE_SUPER_LINTER_SUMMARY: true
 
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version claude_export.py supports, and a current one
+        python: ["3.11", "3.14"]
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Run tests
+        env:
+          UV_PYTHON: ${{ matrix.python }}
+        run: uv run --locked pytest
+
   # The required check (ruleset required-checks) that Dependabot auto-merge
   # waits for; see dev-docs docs/github.md.
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [build]
+    needs: [build, test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

@@ -1,0 +1,17 @@
+# Only for running the tests; the scripts are not installed as a package and
+# declare their own dependencies.
+[project]
+name = "utils"
+version = "0"
+description = "Miscellaneous scripts"
+requires-python = ">=3.11"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["bin"]
