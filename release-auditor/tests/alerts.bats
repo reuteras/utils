@@ -1,4 +1,6 @@
 #!/usr/bin/env bats
+# Each test runs in its own subshell, so what it exports is meant to stay there.
+# shellcheck disable=SC2030,SC2031
 
 bats_require_minimum_version 1.5.0
 
