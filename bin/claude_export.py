@@ -8,8 +8,11 @@
 """
 claude_export.py — Export Claude.ai conversations to Markdown.
 
+The export can be given as the .zip file from Claude.ai or as the conversations.json
+in it.
+
 Usage:
-    uv run "claude_export.py" conversations.json --tui    # interactive TUI (recommended)
+    uv run claude_export.py export.zip --tui              # interactive TUI (recommended)
 
     python3 claude_export.py conversations.json           # list all conversations
     python3 claude_export.py conversations.json 2         # export by index
@@ -25,8 +28,13 @@ import argparse
 import json
 import re
 import sys
+import zipfile
+import zlib
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+# The file with all conversations in an export .zip
+EXPORT_MEMBER = "conversations.json"
 
 _EXT_LANG: dict[str, str] = {
     ".py": "python",
@@ -67,10 +75,30 @@ def ext_to_lang(path: str) -> str:
 # ── Parsing ────────────────────────────────────────────────────────────────────
 
 
+def read_export(path: Path) -> bytes:
+    """Return the conversations JSON from a JSON file or an export .zip file."""
+    if not zipfile.is_zipfile(path):
+        return path.read_bytes()
+    with zipfile.ZipFile(path) as archive:
+        # Usually at the top level, but one level down if it was zipped again
+        names = [
+            n for n in archive.namelist() if PurePosixPath(n).name == EXPORT_MEMBER
+        ]
+        # macOS adds a "__MACOSX" folder with metadata when it creates a .zip
+        names = [n for n in names if not n.startswith("__MACOSX/")]
+        if len(names) != 1:
+            raise ValueError(
+                f"expected one {EXPORT_MEMBER} in the .zip file, found {len(names)}"
+            )
+        try:
+            return archive.read(names[0])
+        except (RuntimeError, zlib.error) as e:  # encrypted or damaged
+            raise ValueError(str(e)) from e
+
+
 def load_export(path: Path) -> list[dict]:
-    """Load export JSON file."""
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+    """Load the conversations from an export, either .zip or JSON."""
+    data = json.loads(read_export(path).decode("utf-8"))
     if isinstance(data, dict):
         for key in ("conversations", "chats", "data"):
             if key in data and isinstance(data[key], list):
@@ -635,12 +663,14 @@ def run_tui(chats: list[dict]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Export Claude.ai conversations from a JSON export to Markdown.",
+        description="Export Claude.ai conversations from a data export to Markdown.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
     parser.add_argument(
-        "file", type=Path, help="Path to the Claude.ai JSON export file"
+        "file",
+        type=Path,
+        help="Path to the Claude.ai export: the .zip file or conversations.json",
     )
     parser.add_argument(
         "selector",
@@ -680,7 +710,11 @@ def main() -> None:
         print(f"Error: file not found: {args.file}")
         sys.exit(1)
 
-    chats = load_export(args.file)
+    try:
+        chats = load_export(args.file)
+    except (OSError, ValueError, zipfile.BadZipFile) as e:
+        print(f"Error: cannot read {args.file}: {e}")
+        sys.exit(1)
 
     if args.tui:
         run_tui(chats)

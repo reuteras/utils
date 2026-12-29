@@ -8,7 +8,8 @@ This repository contains miscellaneous scripts.
 
 Scripts in the 'bin' directory:
 
-- claude_export.py: export Claude.ai conversations to Markdown
+- claude_export.py: export Claude.ai conversations to Markdown, from the
+  export `.zip` or the `conversations.json` in it
 
 ## Tools
 

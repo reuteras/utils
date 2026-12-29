@@ -2,6 +2,7 @@
 
 import json
 import sys
+import zipfile
 from types import SimpleNamespace
 
 import pytest
@@ -338,3 +339,72 @@ def test_cancelling_any_tui_question_exports_nothing(tmp_path, monkeypatch, canc
     ce.run_tui([chat(message(create_file("a.sh", "x")))])
     assert asked[-1] == cancel_at
     assert list(tmp_path.iterdir()) == []
+
+
+# ── Reading exports ───────────────────────────────────────────────────────────
+
+
+def make_zip(path, *names, content=None):
+    """Write a .zip that also has the other files of a real export."""
+    if content is None:
+        content = json.dumps([chat(message(text("Blåbär 🫐")), name="Zipped")])
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("users.json", "[]")
+        for name in names:
+            archive.writestr(name, content)
+    return path
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ["conversations.json"],
+        ["data-2026/conversations.json"],
+        ["conversations.json", "__MACOSX/conversations.json"],
+    ],
+)
+def test_zip_is_read_directly(tmp_path, monkeypatch, names):
+    export = make_zip(tmp_path / "export.zip", *names)
+    out = tmp_path / "out.md"
+    run_cli(monkeypatch, export, "zipped", "-o", out)
+    assert "Blåbär 🫐" in out.read_text(encoding="utf-8")
+    # Nothing is unpacked next to the export
+    assert {p.name for p in tmp_path.iterdir()} == {"export.zip", "out.md"}
+
+
+def test_zip_is_recognised_by_content_not_name(tmp_path):
+    export = make_zip(tmp_path / "download", "conversations.json")
+    assert ce.load_export(export)[0]["name"] == "Zipped"
+
+
+def corrupt_zip(path):
+    make_zip(path, "conversations.json", content="[" + " " * 1000 + "]")
+    data = bytearray(path.read_bytes())
+    at = data.index(b"conversations.json") + len("conversations.json")
+    data[at : at + 4] = b"\xff" * 4
+    path.write_bytes(data)
+
+
+@pytest.mark.parametrize(
+    ("write", "reason"),
+    [
+        (lambda p: make_zip(p), "found 0"),
+        (lambda p: make_zip(p, "a/conversations.json", "b/conversations.json"), "2"),
+        (lambda p: make_zip(p, "conversations.json", content="{"), "Expecting"),
+        (lambda p: make_zip(p, "conversations.json", content="{}"), "Unexpected JSON"),
+        (corrupt_zip, "cannot read"),
+        (lambda p: p.write_bytes(b"\xff\xfe not an export"), "decode"),
+        (lambda p: p.mkdir(), "directory"),
+    ],
+)
+def test_unreadable_export_gives_a_clear_error(
+    tmp_path, monkeypatch, capsys, write, reason
+):
+    export = tmp_path / "export.zip"
+    write(export)
+    with pytest.raises(SystemExit) as error:
+        run_cli(monkeypatch, export)
+    assert error.value.code == 1
+    output = capsys.readouterr().out
+    assert "Error: cannot read" in output
+    assert reason in output
