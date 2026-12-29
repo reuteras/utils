@@ -18,3 +18,4 @@ pythonpath = ["bin", "usbclean"]
 
 [tool.ruff]
 src = ["bin", "usbclean"]
+target-version = "py311"

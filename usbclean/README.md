@@ -23,7 +23,7 @@ A disk is only wiped if all of these are true:
 
 The size limit does not protect a small backup disk. The port does.
 
-The overwrite covers everything the computer can reach: all partitions, file names
+The overwrite covers everything the computer can reach: all partitions, filenames
 and free space. Flash memory also has spare cells that only the stick itself can
 reach, and these may keep old data. Physically destroy sticks that held really
 sensitive data.
