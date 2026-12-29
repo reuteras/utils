@@ -22,3 +22,14 @@ updates:
       pre-commit-deps:
         patterns:
           - "*"
+
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 7
+    groups:
+      # dependabot-automerge.yml matches on this group name
+      package-dev-deps:
+        dependency-type: "development"

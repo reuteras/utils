@@ -80,25 +80,69 @@ def load_export(path: Path) -> list[dict]:
     raise ValueError("Unexpected JSON structure — expected a list of conversations.")
 
 
-def get_text_block(message: dict) -> tuple[str, list[dict]]:
-    """Return (text, citations) from the main text content block of a message."""
-    for block in message.get("content", []):
-        if block.get("type") == "text" and block.get("text", "").strip():
-            return block["text"].strip(), block.get("citations", [])
-    text = message.get("text", "").strip()
-    return text, message.get("citations", [])
+def get_blocks(message: dict) -> list[dict]:
+    """Return the content blocks of a message, tolerating null content."""
+    return [b for b in message.get("content") or [] if isinstance(b, dict)]
+
+
+def get_text_blocks(message: dict) -> list[dict]:
+    """
+    Return every non-empty text block of a message, in order.
+
+    A reply that uses tools has several: text before, between and after the
+    tool calls. Old exports have no content blocks, only a top-level text.
+    """
+    blocks = [
+        b
+        for b in get_blocks(message)
+        if b.get("type") == "text" and (b.get("text") or "").strip()
+    ]
+    if not blocks and (message.get("text") or "").strip():
+        blocks = [
+            {
+                "type": "text",
+                "text": message["text"],
+                "citations": message.get("citations"),
+            }
+        ]
+    return blocks
+
+
+def get_attachments(message: dict) -> list[tuple[str, str]]:
+    """Return (file name, extracted text) for each file attached to a message."""
+    found: dict[str, str] = {}
+    for item in (message.get("attachments") or []) + (message.get("files") or []):
+        name = item.get("file_name") or "attachment"
+        content = item.get("extracted_content") or ""
+        # The same file can be listed in both; keep the entry that has the text
+        if content or name not in found:
+            key, n = name, 2
+            while found.get(key) and found[key] != content:
+                key, n = f"{name} ({n})", n + 1
+            found[key] = content
+    return list(found.items())
+
+
+def count_messages(chat: dict) -> int:
+    """Count the messages that have text or attachments."""
+    return sum(
+        1
+        for m in chat.get("chat_messages") or []
+        if any(clean_text(b["text"]) for b in get_text_blocks(m)) or get_attachments(m)
+    )
 
 
 def extract_search_links(messages: list[dict]) -> dict[str, str]:
     """Collect URL → title pairs from all web_search tool_result blocks."""
     links: dict[str, str] = {}
     for msg in messages:
-        for block in msg.get("content", []):
+        for block in get_blocks(msg):
             if block.get("type") == "tool_result" and block.get("name") == "web_search":
-                for item in block.get("content", []):
-                    if item.get("type") == "knowledge":
-                        url = item.get("url", "").strip()
-                        title = re.sub(r"\s+", " ", item.get("title", url)).strip()
+                items = block.get("content")
+                for item in items if isinstance(items, list) else []:
+                    if isinstance(item, dict) and item.get("type") == "knowledge":
+                        url = (item.get("url") or "").strip()
+                        title = re.sub(r"\s+", " ", item.get("title") or url).strip()
                         if url:
                             links[url] = title
     return links
@@ -116,29 +160,45 @@ def clean_text(text: str) -> str:
 
 # ── Script extraction ─────────────────────────────────────────────────────────
 
-# Both heredoc orderings used by claude.ai's bash_tool:
-#   cat << 'MARKER' > /path/file   and   cat > /path/file << 'MARKER'
-_HEREDOC_A = re.compile(r"cat\s+<<\s+'([A-Z]+)'\s+>\s+(\S+)\n(.*?)\n\1", re.DOTALL)
-_HEREDOC_B = re.compile(r"cat\s+>\s+(\S+)\s+<<\s+'([A-Z]+)'\n(.*?)\n\2", re.DOTALL)
+# The first line of a heredoc that writes a file, in either order and with the
+# marker unquoted, single-quoted or double-quoted:
+#   cat << 'EOF' > /path/file   and   cat > /path/file <<EOF
+# Appending (>>) is not matched: the text is only part of a file.
+_MARKER = r"<<(?P<dash{n}>-?)[ \t]*(?P<q{n}>['\"]?)(?P<marker{n}>\w+)(?P=q{n})"
+_TARGET = r">[ \t]*(?P<path{n}>'[^'\n]+'|\"[^\"\n]+\"|[^\s<>|;&'\"]+)"
+_HEREDOC = re.compile(
+    r"\bcat[ \t]*(?:"
+    + (_MARKER + r"[ \t]*" + _TARGET).replace("{n}", "1")
+    + "|"
+    + (_TARGET + r"[ \t]*" + _MARKER).replace("{n}", "2")
+    + r")[^\n]*\n"
+)
 
 
 def _scripts_from_bash(command: str) -> list[dict]:
-    """Get scripts."""
+    """
+    Get the files a bash command writes with heredocs.
+
+    The text is returned as written; variables in an unquoted heredoc are not
+    expanded.
+    """
     found = []
-    for m in _HEREDOC_A.finditer(command):
-        # groups: marker, path, content
-        path, content = m.group(2), m.group(3)
-        found.append(
-            {
-                "filename": Path(path).name,
-                "path": path,
-                "content": content,
-                "source": "bash_heredoc",
-            }
+    pos = 0
+    while m := _HEREDOC.search(command, pos):
+        n = "1" if m["marker1"] else "2"
+        path = m[f"path{n}"].strip("'\"")
+        tabs = r"\t*" if m[f"dash{n}"] else ""
+        # Only a line with nothing but the marker ends the heredoc
+        end = re.compile(rf"^{tabs}{re.escape(m[f'marker{n}'])}$", re.MULTILINE).search(
+            command, m.end()
         )
-    for m in _HEREDOC_B.finditer(command):
-        # groups: path, marker, content
-        path, content = m.group(1), m.group(3)
+        if not end:
+            pos = m.end()
+            continue
+        pos = end.end()
+        content = command[m.end() : end.start()].removesuffix("\n")
+        if tabs:
+            content = re.sub(r"^\t+", "", content, flags=re.MULTILINE)
         found.append(
             {
                 "filename": Path(path).name,
@@ -155,18 +215,18 @@ def extract_scripts(chat: dict) -> list[dict]:
     scripts: list[dict] = []
     seen: set[tuple[str, str]] = set()
 
-    for msg in chat.get("chat_messages", []):
-        for block in msg.get("content", []):
+    for msg in chat.get("chat_messages") or []:
+        for block in get_blocks(msg):
             if block.get("type") != "tool_use":
                 continue
             name = block.get("name", "")
-            inp = block.get("input", {})
+            inp = block.get("input") or {}
 
             if name == "create_file":
                 path = inp.get("path", "")
                 content = inp.get("file_text", "")
                 if path and content:
-                    key = (path, content[:80])
+                    key = (path, content)
                     if key not in seen:
                         seen.add(key)
                         scripts.append(
@@ -179,8 +239,8 @@ def extract_scripts(chat: dict) -> list[dict]:
                         )
 
             elif name == "bash_tool":
-                for entry in _scripts_from_bash(inp.get("command", "")):
-                    key = (entry["path"], entry["content"][:80])
+                for entry in _scripts_from_bash(inp.get("command") or ""):
+                    key = (entry["path"], entry["content"])
                     if key not in seen:
                         seen.add(key)
                         scripts.append(entry)
@@ -188,10 +248,17 @@ def extract_scripts(chat: dict) -> list[dict]:
     return scripts
 
 
+def fenced(content: str, lang: str = "") -> str:
+    """Wrap content in a code fence longer than any backtick run inside it."""
+    longest = max((len(run) for run in re.findall(r"`+", content)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{lang}\n{content}\n{fence}"
+
+
 def format_inline_script(block: dict) -> str | None:
     """Render a create_file or bash heredoc tool_use block as a markdown fenced code block."""
     name = block.get("name", "")
-    inp = block.get("input", {})
+    inp = block.get("input") or {}
 
     if name == "create_file":
         path = inp.get("path", "")
@@ -199,31 +266,40 @@ def format_inline_script(block: dict) -> str | None:
         if not (path and content):
             return None
         lang = ext_to_lang(path)
-        return f"**`{Path(path).name}`**\n\n```{lang}\n{content}\n```"
+        return f"**`{Path(path).name}`**\n\n{fenced(content, lang)}"
 
     if name == "bash_tool":
         parts = []
-        for entry in _scripts_from_bash(inp.get("command", "")):
+        for entry in _scripts_from_bash(inp.get("command") or ""):
             lang = ext_to_lang(entry["path"])
             parts.append(
-                f"**`{entry['filename']}`**\n\n```{lang}\n{entry['content']}\n```"
+                f"**`{entry['filename']}`**\n\n{fenced(entry['content'], lang)}"
             )
         return "\n\n".join(parts) if parts else None
 
     return None
 
 
+def unique_name(filename: str, used: set[str]) -> str:
+    """
+    Return filename, or name_v2.ext, name_v3.ext, … if it is already used.
+
+    Names are compared case-insensitively, as macOS and Windows do.
+    """
+    stem, suffix = Path(filename).stem, Path(filename).suffix
+    candidate, n = filename, 2
+    while candidate.lower() in used:
+        candidate, n = f"{stem}_v{n}{suffix}", n + 1
+    used.add(candidate.lower())
+    return candidate
+
+
 def save_scripts(scripts: list[dict], out_dir: Path) -> None:
     """Save scripts to files."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    counts: dict[str, int] = {}
+    used: set[str] = set()
     for entry in scripts:
-        stem = Path(entry["filename"]).stem
-        suffix = Path(entry["filename"]).suffix
-        count = counts.get(entry["filename"], 0)
-        counts[entry["filename"]] = count + 1
-        fname = entry["filename"] if count == 0 else f"{stem}_v{count + 1}{suffix}"
-        dest = out_dir / fname
+        dest = out_dir / unique_name(entry["filename"], used)
         dest.write_text(entry["content"], encoding="utf-8")
         print(f"  ✓ Script  → {dest}")
 
@@ -231,7 +307,7 @@ def save_scripts(scripts: list[dict], out_dir: Path) -> None:
 # ── Citation injection ─────────────────────────────────────────────────────────
 
 
-def apply_citations(text: str, citations: list[dict]) -> str:
+def apply_citations(text: str, citations: list[dict] | None) -> str:
     """
     Insert inline markdown links using the start_index/end_index offsets
     stored in each citation entry.
@@ -241,30 +317,30 @@ def apply_citations(text: str, citations: list[dict]) -> str:
          "details": {"type": "web_search_citation", "url": "https://..."}}
 
     We sort descending by start_index so that inserting from the end of the
-    string doesn't shift the indices of earlier spans.
+    string doesn't shift the indices of earlier spans. The offsets refer to the
+    text as exported, so call this before stripping or cleaning it.
+
+    Markdown links cannot nest: of citations that overlap, only the first is
+    linked.
     """
     if not citations:
         return text
 
-    # Deduplicate: same span + same URL → keep one
-    seen: set[tuple[int, int, str]] = set()
     unique: list[dict] = []
-    for cit in citations:
-        url = cit.get("details", {}).get("url", "")
-        s, e = cit.get("start_index", -1), cit.get("end_index", -1)
-        if not url or s < 0 or e <= s:
+    covered = 0
+    for cit in sorted(citations, key=lambda c: c.get("start_index") or 0):
+        url = (cit.get("details") or {}).get("url")
+        s, e = cit.get("start_index"), cit.get("end_index")
+        if not url or s is None or e is None or e <= s or e > len(text):
             continue
-        key = (s, e, url)
-        if key not in seen:
-            seen.add(key)
+        if s >= covered:
             unique.append(cit)
+            covered = e
 
     # Apply from the end so earlier indices stay valid
-    for cit in sorted(unique, key=lambda c: c["start_index"], reverse=True):
+    for cit in reversed(unique):
         url = cit["details"]["url"]
         s, e = cit["start_index"], cit["end_index"]
-        if e > len(text):
-            continue
         span = text[s:e]
         # Avoid double-linking (span already contains a markdown link)
         if "](" in span:
@@ -277,19 +353,75 @@ def apply_citations(text: str, citations: list[dict]) -> str:
 # ── Formatting ─────────────────────────────────────────────────────────────────
 
 
-def format_date(iso: str) -> str:
+def format_date(iso: str | None) -> str:
     """Format date."""
+    iso = iso or ""
     try:
-        return datetime.fromisoformat(iso.replace("Z", "+00:00")).strftime("%Y-%m-%d")
+        return datetime.fromisoformat(iso).strftime("%Y-%m-%d")
     except ValueError:
         return iso[:10]
+
+
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+def downshift_headings(text: str) -> str:
+    """
+    Move headings down one level (## → ###), except inside code fences,
+    where a leading # is usually a comment.
+    """
+    lines = text.split("\n")
+    fence = ""
+    for i, line in enumerate(lines):
+        m = _FENCE.match(line)
+        if fence:
+            if m and m[1].startswith(fence) and not m[2].strip():
+                fence = ""
+        elif m and not (m[1][0] == "`" and "`" in m[2]):
+            fence = m[1]
+        elif re.match(r"#{1,5} ", line):
+            lines[i] = "#" + line
+    return "\n".join(lines)
+
+
+def format_attachment(name: str, content: str) -> str:
+    """Render an attached file: its name, and its text if the export has it."""
+    header = f"**📎 `{name}`**"
+    return f"{header}\n\n{fenced(content, ext_to_lang(name))}" if content else header
+
+
+def message_parts(msg: dict, inline_scripts: bool) -> list[str]:
+    """Return the Markdown parts of a message, in their original order."""
+    is_assistant = msg.get("sender") == "assistant"
+    parts: list[str] = []
+
+    blocks = get_blocks(msg)
+    text_blocks = get_text_blocks(msg)
+    if text_blocks and text_blocks[0] not in blocks:
+        blocks = text_blocks + blocks  # text only at the top level
+
+    for block in blocks:
+        if block.get("type") == "text":
+            text = block.get("text") or ""
+            if is_assistant:
+                text = apply_citations(text, block.get("citations"))
+            text = clean_text(text)
+            if is_assistant:
+                # Keep headings below the H3 speaker headers
+                text = downshift_headings(text)
+            parts.append(text)
+        elif block.get("type") == "tool_use" and inline_scripts and is_assistant:
+            parts.append(format_inline_script(block) or "")
+
+    parts += [format_attachment(name, text) for name, text in get_attachments(msg)]
+    return [p for p in parts if p]
 
 
 def conversation_to_markdown(chat: dict, inline_scripts: bool = False) -> str:
     """Create markdown from conversation."""
     title = chat.get("name") or "Untitled"
-    created = format_date(chat.get("created_at", ""))
-    messages = chat.get("chat_messages", [])
+    created = format_date(chat.get("created_at"))
+    messages = chat.get("chat_messages") or []
     links = extract_search_links(messages)
 
     lines: list[str] = []
@@ -299,36 +431,14 @@ def conversation_to_markdown(chat: dict, inline_scripts: bool = False) -> str:
     lines.append("---\n")
 
     for msg in messages:
-        sender = msg.get("sender", "")
-        raw_text, citations = get_text_block(msg)
-        text = clean_text(raw_text)
-
-        script_parts: list[str] = []
-        if inline_scripts and sender == "assistant":
-            for block in msg.get("content", []):
-                if block.get("type") == "tool_use":
-                    rendered = format_inline_script(block)
-                    if rendered:
-                        script_parts.append(rendered)
-
-        if not text and not script_parts:
+        parts = message_parts(msg, inline_scripts)
+        if not parts:
             continue
-
-        if sender == "assistant" and citations:
-            text = apply_citations(text, citations)
-
-        # Downshift headings inside message body by one level
-        # (### → ####, ## → ###) so they sit below the H3 speaker headers
-        if sender == "assistant" and text:
-            text = re.sub(
-                r"^(#{1,5}) ", lambda m: "#" + m.group(0), text, flags=re.MULTILINE
-            )
-
-        if sender == "human":
-            lines.append(f"### 🧑 User\n\n{text}\n")
-        elif sender == "assistant":
-            body_parts = ([text] if text else []) + script_parts
-            lines.append("### 🤖 Claude\n\n" + "\n\n".join(body_parts) + "\n")
+        body = "\n\n".join(parts)
+        if msg.get("sender") == "human":
+            lines.append(f"### 🧑 User\n\n{body}\n")
+        elif msg.get("sender") == "assistant":
+            lines.append(f"### 🤖 Claude\n\n{body}\n")
 
     if links:
         lines.append("---\n\n### 🔗 Referenced Links\n")
@@ -352,10 +462,7 @@ def list_conversations(chats: list[dict]) -> None:
     for i, chat in enumerate(chats):
         name = chat.get("name") or "(untitled)"
         date = format_date(chat.get("created_at", ""))
-        msgs = [
-            m for m in chat.get("chat_messages", []) if clean_text(get_text_block(m)[0])
-        ]
-        print(f"{i:>4}  {date:<12}  {len(msgs):>8}  {name}")
+        print(f"{i:>4}  {date:<12}  {count_messages(chat):>8}  {name}")
     print()
 
 
@@ -423,11 +530,8 @@ def _build_choices(chats: list[dict]) -> list:
     for i, chat in enumerate(chats):
         name = chat.get("name") or "(untitled)"
         date = format_date(chat.get("created_at", ""))
-        msgs = [
-            m for m in chat.get("chat_messages", []) if clean_text(get_text_block(m)[0])
-        ]
         title = name[:55] + ("…" if len(name) > 55 else "")
-        label = f"{i:>4}  {date:<12}  {len(msgs):>4} msgs  {title}"
+        label = f"{i:>4}  {date:<12}  {count_messages(chat):>4} msgs  {title}"
         choices.append(questionary.Choice(title=label, value=i))
     return choices
 
@@ -507,11 +611,12 @@ def run_tui(chats: list[dict]) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"\nExporting {len(selected)} conversation(s) to {out_dir}/\n")
+    used: set[str] = set()
     for i, chat in selected:
         name = chat.get("name") or f"conversation_{i}"
         slug = safe_filename(name)
         date = format_date(chat.get("created_at", ""))
-        filename = f"{date}_{slug}.md"
+        filename = unique_name(f"{date}_{slug}.md", used)
         chat_scripts_dir = (scripts_dir / f"{i:03d}_{slug}") if scripts_dir else None
         export_chat(
             chat,
@@ -590,7 +695,7 @@ def main() -> None:
             name = chat.get("name") or f"conversation_{i}"
             slug = safe_filename(name)
             filename = f"{i:03d}_{slug}.md"
-            scripts_dir = (args.scripts / slug) if args.scripts else None
+            scripts_dir = (args.scripts / f"{i:03d}_{slug}") if args.scripts else None
             export_chat(
                 chat,
                 out_dir / filename,
